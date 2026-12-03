@@ -1566,34 +1566,51 @@ onPressed: () async {
     );
   }
 }
-
-// 16. SIGN RECOGNITION SCREEN (With Chrome Web Camera Fix)
 class SignCameraScreen extends StatefulWidget {
   const SignCameraScreen({super.key});
   @override
   State<SignCameraScreen> createState() => _SignCameraScreenState();
 }
+
+
 class _SignCameraScreenState extends State<SignCameraScreen> {
   CameraController? _controller;
   final FlutterTts _tts = FlutterTts();
-  String _status = 'Show hand sign & tap blue button';
-  String _detected = 'Tap to Detect Sign';
+
+  bool _isConversationRunning = false;
   bool _isDetecting = false;
+  bool _isAudioEnabled = true;
   String? _workingModel;
+  Timer? _videoLoopTimer;
+
+  double _boxTop = 0.18;
+  double _boxLeft = 0.18;
+  double _boxWidth = 0.64;
+  double _boxHeight = 0.64;
+
+  String _status = 'Ready • Tap Start Live Video Conversation';
+  String _englishText = 'Press the button below to start live sign conversation';
+  String _urduText = 'Live ishaaron ki baat-cheet shuru karne ke liye button dabayein';
+  final List _conversationHistory = [];
 
   @override
   void initState() {
     super.initState();
     _initCam();
+    _initTts();
   }
 
   Future<void> _initCam() async {
     try {
       final cams = await availableCameras();
       if (cams.isNotEmpty) {
+        final selectedCam = cams.firstWhere(
+          (c) => c.lensDirection == CameraLensDirection.front,
+          orElse: () => cams.first,
+        );
         _controller = CameraController(
-          cams.first,
-          ResolutionPreset.low,
+          selectedCam,
+          ResolutionPreset.medium,
           enableAudio: false,
         );
         await _controller!.initialize();
@@ -1610,165 +1627,187 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
     }
   }
 
-  Future<void> _detectSign() async {
-    if (_controller == null || !_controller!.value.isInitialized || _isDetecting) {
+  Future<void> _initTts() async {
+    try {
+      await _tts.setLanguage('en-US');
+      await _tts.setSpeechRate(0.48);
+      await _tts.setVolume(1.0);
+      await _tts.setPitch(1.0);
+    } catch (_) {}
+  }
+
+  Future<void> _speakSentence(String text) async {
+    if (!_isAudioEnabled || text.trim().isEmpty) return;
+    try {
+      await _tts.stop();
+      await _tts.speak(text);
+    } catch (_) {}
+  }
+
+  void _toggleLiveConversation() {
+    if (_isConversationRunning) {
+      _videoLoopTimer?.cancel();
+      setState(() {
+        _isConversationRunning = false;
+        _status = 'Conversation Paused';
+      });
+    } else {
+      setState(() {
+        _isConversationRunning = true;
+        _status = 'Tracking movement & recording signs...';
+        _englishText = 'Watching your signs...';
+        _urduText = 'Aap ke ishaare record aur detect ho rahe hain...';
+      });
+
+      _analyzeLiveFrame();
+      _videoLoopTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        _analyzeLiveFrame();
+      });
+    }
+  }
+
+  Future<String> _getModelName(String cleanKey) async {
+    if (_workingModel != null) return _workingModel!;
+    try {
+      final listUrl = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey',
+      );
+      final res = await http.get(listUrl);
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final models = (decoded['models'] as List?) ?? [];
+        for (final m in models) {
+          final methods = (m['supportedGenerationMethods'] as List?) ?? [];
+          final name = (m['name'] ?? '').toString().replaceFirst('models/', '');
+          if (methods.contains('generateContent') && name.contains('flash')) {
+            _workingModel = name;
+            return name;
+          }
+        }
+      }
+    } catch (_) {}
+    _workingModel = 'gemini-2.5-flash';
+    return _workingModel!;
+  }
+
+  Future<void> _analyzeLiveFrame() async {
+    if (_controller == null ||
+        !_controller!.value.isInitialized ||
+        _isDetecting ||
+        !_isConversationRunning) {
       return;
     }
-    setState(() {
-      _isDetecting = true;
-      _status = 'Recognizing sign...';
-    });
+
+    _isDetecting = true;
 
     try {
       final XFile photo = await _controller!.takePicture();
       final bytes = await photo.readAsBytes();
       final base64Image = base64Encode(bytes);
       final cleanKey = geminiApiKey.trim();
+      final modelName = await _getModelName(cleanKey);
 
-      List<String> candidateModels = [];
+      final recentContext = _conversationHistory
+          .take(4)
+          .map((item) => item['en'])
+          .join(' -> ');
 
-      if (_workingModel != null) {
-        candidateModels = [_workingModel!];
-      } else {
-        try {
-          final listUrl = Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey',
-          );
-          final listRes = await http.get(
-            listUrl,
-            headers: {'x-goog-api-key': cleanKey},
-          ).timeout(const Duration(seconds: 8));
+      final prompt = '''
+You are the real-time AI Sign Language & Medical Gesture Interpreter for DeafCare Connect.
+Analyze this live video frame of a person communicating using hand signs, facial expressions, or body gestures.
+Recent conversation context: "$recentContext"
 
-          if (listRes.statusCode == 200) {
-            final listJson = jsonDecode(listRes.body);
-            final rawModels = (listJson['models'] as List?) ?? [];
-            final newestFlash = <String>[];
-            final otherFlash = <String>[];
-            final otherGemini = <String>[];
+Respond ONLY with valid JSON (no markdown, no extra explanation):
+{
+  "has_sign": true or false,
+  "box": [ymin, xmin, ymax, xmax],
+  "english": "Natural complete sentence of what the person is signing",
+  "urdu": "Simple Roman Urdu translation so anyone can read it"
+}
 
-            for (final m in rawModels) {
-              final name = (m['name'] ?? '').toString().replaceFirst('models/', '');
-              final methods = (m['supportedGenerationMethods'] as List?) ?? [];
-              if (methods.contains('generateContent') &&
-                  name.contains('gemini') &&
-                  !name.contains('embedding') &&
-                  !name.contains('tts') &&
-                  !name.contains('image') &&
-                  !name.contains('audio') &&
-                  !name.contains('robotics') &&
-                  !name.contains('computer') &&
-                  !name.contains('research')) {
-                if (name.contains('gemini-3') && name.contains('flash')) {
-                  newestFlash.add(name);
-                } else if (name.contains('flash')) {
-                  otherFlash.add(name);
-                } else {
-                  otherGemini.add(name);
-                }
-              }
-            }
-            candidateModels = [...newestFlash, ...otherFlash, ...otherGemini];
-          }
-        } catch (_) {}
+Strict Rules:
+1. "box" coordinates must be decimals between 0.05 and 0.95 tightly tracking where the person's moving hand(s) and upper body currently are in the frame. Move the box dynamically as the person moves left, right, up, or down!
+2. Combine current hand signs with recent conversation context to form a full meaningful sentence (e.g. "I have headache and need medicine").
+3. If the person is just resting or not making a clear sign right now, set "has_sign": false, but still update "box" to follow the person's position.
+''';
 
-        if (candidateModels.isEmpty) {
-          candidateModels = [
-            'gemini-3-flash-preview',
-            'gemini-3.0-flash',
-            'gemini-2.5-pro',
-            'gemini-2.0-flash',
-          ];
-        }
-      }
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$cleanKey',
+      );
 
-      http.Response? lastResponse;
-      bool success = false;
-
-      for (final model in candidateModels) {
-        try {
-          final url = Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$cleanKey',
-          );
-
-          final response = await http.post(
-            url,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': cleanKey,
-            },
-            body: jsonEncode({
-              'contents': [
+      final response = await http.post(
+        uri,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'contents': [
+            {
+              'parts': [
+                {'text': prompt},
                 {
-                  'parts': [
-                    {
-                      'text':
-                          'You are a sign language translator for a deaf patient. Look at the hand sign or gesture in this image and reply with ONLY 1 to 3 words for its meaning (example: Yes, No, Hello, Help, Pain, Water, Thank you, Stop). If no hand sign is visible, reply: Show hand sign',
-                    },
-                    {
-                      'inline_data': {
-                        'mime_type': 'image/jpeg',
-                        'data': base64Image,
-                      },
-                    },
-                  ],
-                },
-              ],
-            }),
-          ).timeout(const Duration(seconds: 10));
-
-          lastResponse = response;
-
-          if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            final text = (data['candidates']?[0]?['content']?['parts']?[0]?['text'] ?? 'Try again')
-                .toString()
-                .trim();
-            _workingModel = model;
-            if (mounted) {
-              setState(() {
-                _detected = text;
-                _status = 'Detected! Tap button to scan again';
-              });
+                  'inline_data': {
+                    'mime_type': 'image/jpeg',
+                    'data': base64Image,
+                  }
+                }
+              ]
             }
-            await _tts.speak(text);
-            success = true;
-            break;
-          }
-        } catch (_) {}
-      }
+          ],
+          'generationConfig': {'temperature': 0.2},
+        }),
+      );
 
-      if (!success) {
-        _workingModel = null;
-        String errMsg = 'Connection timeout — tap again';
-        if (lastResponse != null) {
-          try {
-            final errJson = jsonDecode(lastResponse.body);
-            errMsg = (errJson['error']?['message'] ?? errMsg).toString();
-          } catch (_) {}
-        }
-        if (mounted) {
-          setState(() {
-            _detected = lastResponse != null ? 'Error (${lastResponse.statusCode})' : 'Retry';
-            _status = errMsg;
-          });
-        }
-      }
-    } catch (e) {
-      if (mounted) {
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        String raw =
+            body['candidates'][0]['content']['parts'][0]['text'] ?? '';
+        raw = raw.replaceAll('```json', '').replaceAll('```', '').trim();
+
+        final parsed = jsonDecode(raw);
+        final bool hasSign = parsed['has_sign'] == true;
+        final List<dynamic> box = parsed['box'] ?? [0.18, 0.18, 0.82, 0.82];
+
+        if (!mounted) return;
+
         setState(() {
-          _detected = 'Try Again';
-          _status = 'Camera capture error — tap button again';
+          final double ymin = (box[0] as num).toDouble().clamp(0.05, 0.65);
+          final double xmin = (box[1] as num).toDouble().clamp(0.05, 0.65);
+          final double ymax =
+              (box[2] as num).toDouble().clamp(ymin + 0.22, 0.95);
+          final double xmax =
+              (box[3] as num).toDouble().clamp(xmin + 0.22, 0.95);
+
+          _boxTop = ymin;
+          _boxLeft = xmin;
+          _boxHeight = ymax - ymin;
+          _boxWidth = xmax - xmin;
+
+          if (hasSign) {
+            final String newEn = (parsed['english'] ?? '').toString().trim();
+            final String newUr = (parsed['urdu'] ?? '').toString().trim();
+
+            _status = 'Sign Detected • Live Tracking Active';
+
+            if (newEn.isNotEmpty && newEn != _englishText) {
+              _englishText = newEn;
+              _urduText = newUr;
+              _conversationHistory.insert(0, {'en': newEn, 'ur': newUr});
+              _speakSentence(newEn);
+            }
+          } else {
+            _status = 'Tracking movement • Waiting for sign...';
+          }
         });
       }
+    } catch (e) {
+      debugPrint('Live detection error: $e');
     } finally {
-      if (mounted) {
-        setState(() => _isDetecting = false);
-      }
+      _isDetecting = false;
     }
   }
 
   @override
   void dispose() {
+    _videoLoopTimer?.cancel();
     _controller?.dispose();
     _tts.stop();
     super.dispose();
@@ -1776,75 +1815,283 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isReady = _controller != null && _controller!.value.isInitialized;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Sign Recognition')),
+      backgroundColor: const Color(0xFFF4F7FB),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0,
+        title: const Text(
+          'Live Sign Conversation',
+          style: TextStyle(
+            color: Color(0xFF0F2942),
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+          ),
+        ),
+        actions: [
+          if (_conversationHistory.isNotEmpty)
+            IconButton(
+              tooltip: 'Clear Conversation',
+              icon: const Icon(Icons.delete_sweep, color: Colors.redAccent),
+              onPressed: () {
+                setState(() {
+                  _conversationHistory.clear();
+                  _englishText = 'Conversation cleared. Ready for new signs...';
+                  _urduText = 'Nayi baat-cheet ke liye tayyar...';
+                });
+              },
+            ),
+          IconButton(
+            tooltip: _isAudioEnabled ? 'Mute Voice' : 'Unmute Voice',
+            icon: Icon(
+              _isAudioEnabled ? Icons.volume_up : Icons.volume_off,
+              color: _isAudioEnabled ? kTealColor : Colors.grey,
+            ),
+            onPressed: () {
+              setState(() => _isAudioEnabled = !_isAudioEnabled);
+              if (!_isAudioEnabled) _tts.stop();
+            },
+          ),
+        ],
+      ),
       body: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(14.0),
         child: Column(
           children: [
             Expanded(
-              child: Stack(
-                children: [
-                  Container(
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF243B53),
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: _controller != null && _controller!.value.isInitialized
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(18),
-                            child: CameraPreview(_controller!),
-                          )
-                        : const Center(
-                            child: Icon(
-                              Icons.sign_language,
-                              size: 90,
-                              color: Colors.white,
-                            ),
+              flex: 5,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  width: double.infinity,
+                  color: Colors.black,
+                  child: !isReady
+                      ? Center(
+                          child: Text(
+                            _status,
+                            style: const TextStyle(color: Colors.white70),
                           ),
-                  ),
-                  Center(
-                    child: Container(
-                      width: 210,
-                      height: 210,
-                      decoration: BoxDecoration(
-                        border: Border.all(color: kTealColor, width: 3),
-                        borderRadius: BorderRadius.circular(16),
+                        )
+                      : LayoutBuilder(
+                          builder: (context, constraints) {
+                            final maxW = constraints.maxWidth;
+                            final maxH = constraints.maxHeight;
+
+                            return Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: CameraPreview(_controller!),
+                                ),
+                                if (_isConversationRunning)
+                                  Positioned(
+                                    top: 12,
+                                    left: 12,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.red.shade600,
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.fiber_manual_record,
+                                              color: Colors.white, size: 12),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            'LIVE AI TRACKING',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                AnimatedPositioned(
+                                  duration: const Duration(milliseconds: 450),
+                                  curve: Curves.easeOutCubic,
+                                  top: _boxTop * maxH,
+                                  left: _boxLeft * maxW,
+                                  width: _boxWidth * maxW,
+                                  height: _boxHeight * maxH,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      border: Border.all(
+                                        color: _isConversationRunning
+                                            ? const Color(0xFF00E676)
+                                            : kTealColor,
+                                        width: 3,
+                                      ),
+                                      borderRadius: BorderRadius.circular(16),
+                                      color: const Color(0x1400E676),
+                                    ),
+                                    child: Align(
+                                      alignment: Alignment.topLeft,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: kTealColor,
+                                          borderRadius: const BorderRadius.only(
+                                            topLeft: Radius.circular(12),
+                                            bottomRight: Radius.circular(10),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          _status,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFD0E2F2)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'LIVE TEXT & VOICE OUTPUT',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: kPrimaryBlue,
+                          letterSpacing: 0.6,
+                        ),
                       ),
+                      InkWell(
+                        onTap: () => _speakSentence(_englishText),
+                        child: Row(
+                          children: [
+                            Icon(Icons.volume_up, size: 18, color: kTealColor),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Speak Again',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: kTealColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _englishText,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF0F2942),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _urduText,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: Color(0xFF4A6572),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            Text(
-              _status,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontStyle: FontStyle.italic,
-                color: Color(0xFF486581),
+            const SizedBox(height: 8),
+            if (_conversationHistory.isNotEmpty)
+              Expanded(
+                flex: 2,
+                child: ListView.builder(
+                  itemCount: _conversationHistory.length,
+                  itemBuilder: (context, index) {
+                    final item = _conversationHistory[index];
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8F1FA),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${item['en']}  (${item['ur']})',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFF0F2942),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            icon: Icon(Icons.play_circle_fill,
+                                color: kPrimaryBlue, size: 22),
+                            onPressed: () => _speakSentence(item['en'] ?? ''),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
+              height: 52,
+              child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: kBrightBlue,
-                  foregroundColor: Colors.white,
+                  backgroundColor: _isConversationRunning
+                      ? Colors.red.shade600
+                      : kPrimaryBlue,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                 ),
-                onPressed: _isDetecting ? null : _detectSign,
-                child: Text(
-                  _isDetecting ? 'Scanning...' : _detected,
+                onPressed: _toggleLiveConversation,
+                icon: Icon(
+                  _isConversationRunning ? Icons.stop_circle : Icons.videocam,
+                  color: Colors.white,
+                ),
+                label: Text(
+                  _isConversationRunning
+                      ? 'Stop Live Conversation'
+                      : 'Start Live Video Conversation',
                   style: const TextStyle(
-                    fontSize: 17,
+                    color: Colors.white,
+                    fontSize: 16,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
