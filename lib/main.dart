@@ -17,7 +17,14 @@ const Color kTealColor = Color(0xFF00897B);
 const Color kSoftBg = Color(0xFFF3F7FB);
 const Color kCardTint = Color(0xFFEAF2FA);
 const Color kEmergencyRed = Color(0xFFE53935);
+class AppLang {
+  static final ValueNotifier<bool> isUrdu = ValueNotifier<bool>(false);
+  static double voiceSpeed = 0.5;
+  static bool visualAlerts = true;
 
+  static String t(String en, String ur) => isUrdu.value ? ur : en;
+}
+String tr(String en, String ur) => AppLang.t(en, ur);
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
@@ -82,7 +89,6 @@ class DeafCareApp extends StatelessWidget {
     );
   }
 }
-
 class AppDataStore {
   static String currentUserId = 'patient_abdullah_01';
   static String currentPatientName = 'Abdullah';
@@ -223,7 +229,6 @@ class AppDataStore {
     }
   }
 }
-
 // 1. SPLASH SCREEN
 class SplashScreen extends StatelessWidget {
   const SplashScreen({super.key});
@@ -312,8 +317,7 @@ class SplashScreen extends StatelessWidget {
     );
   }
 }
-
-// 2. ONBOARDING SCREEN
+/// 2. ONBOARDING SCREEN
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
   @override
@@ -322,7 +326,7 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   int _index = 0;
-  final List<Map<String, dynamic>> _pages = [
+  final List _pages = [
     {
       'title': 'Healthcare\nfor Everyone',
       'desc': 'We help you communicate with doctors easily, even if you are deaf or hard of hearing.',
@@ -417,9 +421,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
     );
   }
-}
-
-// 3. ROLE SELECTION SCREEN
+}// 3. ROLE SELECTION SCREEN
 class RoleSelectionScreen extends StatelessWidget {
   const RoleSelectionScreen({super.key});
 
@@ -437,7 +439,7 @@ class RoleSelectionScreen extends StatelessWidget {
               context,
               MaterialPageRoute(builder: (_) => const SystemArchitectureScreen()),
             ),
-          )
+          ),
         ],
       ),
       body: Padding(
@@ -532,7 +534,7 @@ class _PatientSignUpScreenState extends State<PatientSignUpScreen> {
     final name = _nameCtrl.text.trim().isEmpty ? 'Abdullah' : _nameCtrl.text.trim();
     final email = _emailCtrl.text.trim().isEmpty ? 'abdullah@deafcare.com' : _emailCtrl.text.trim();
     final phone = _phoneCtrl.text.trim().isEmpty ? '+92 300 1234567' : _phoneCtrl.text.trim();
- final password = _passCtrl.text.trim();
+    final password = _passCtrl.text.trim();
     if (password.length < 6) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1644,30 +1646,38 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
     } catch (_) {}
   }
 
-  void _toggleLiveConversation() {
+void _toggleLiveConversation() {
     if (_isConversationRunning) {
       _videoLoopTimer?.cancel();
+      _tts.stop();
       setState(() {
         _isConversationRunning = false;
         _status = 'Conversation Paused';
       });
     } else {
+      _speakSentence('Live sign tracking started');
+
       setState(() {
         _isConversationRunning = true;
-        _status = 'Tracking movement & recording signs...';
+        _status = 'Connecting to AI...';
         _englishText = 'Watching your signs...';
-        _urduText = 'Aap ke ishaare record aur detect ho rahe hain...';
+        _urduText = 'Aap ke ishaare detect ho rahe hain...';
       });
 
       _analyzeLiveFrame();
-      _videoLoopTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _videoLoopTimer = Timer.periodic(const Duration(seconds: 4), (_) {
         _analyzeLiveFrame();
       });
     }
   }
 
-  Future<String> _getModelName(String cleanKey) async {
-    if (_workingModel != null) return _workingModel!;
+  Future<List<String>> _getAvailableModels(String cleanKey) async {
+    final orderedModels = <String>[];
+
+    if (_workingModel != null && _workingModel!.isNotEmpty) {
+      orderedModels.add(_workingModel!);
+    }
+
     try {
       final listUrl = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey',
@@ -1676,18 +1686,51 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         final models = (decoded['models'] as List?) ?? [];
+        final flashModels = <String>[];
+        final otherModels = <String>[];
+
         for (final m in models) {
           final methods = (m['supportedGenerationMethods'] as List?) ?? [];
           final name = (m['name'] ?? '').toString().replaceFirst('models/', '');
-          if (methods.contains('generateContent') && name.contains('flash')) {
-            _workingModel = name;
-            return name;
+
+          if (methods.contains('generateContent') &&
+              !name.contains('tts') &&
+              !name.contains('audio') &&
+              !name.contains('image') &&
+              !name.contains('thinking') &&
+              !name.contains('embedding') &&
+              !name.contains('aqa') &&
+              !name.contains('veo') &&
+              !name.contains('imagen')) {
+            if (name.contains('flash')) {
+              flashModels.add(name);
+            } else if (name.contains('pro')) {
+              otherModels.add(name);
+            }
+          }
+        }
+
+        for (final name in [...flashModels, ...otherModels]) {
+          if (!orderedModels.contains(name)) {
+            orderedModels.add(name);
           }
         }
       }
     } catch (_) {}
-    _workingModel = 'gemini-2.5-flash';
-    return _workingModel!;
+
+    const backups = [
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+    ];
+    for (final b in backups) {
+      if (!orderedModels.contains(b)) {
+        orderedModels.add(b);
+      }
+    }
+
+    return orderedModels;
   }
 
   Future<void> _analyzeLiveFrame() async {
@@ -1705,7 +1748,7 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
       final bytes = await photo.readAsBytes();
       final base64Image = base64Encode(bytes);
       final cleanKey = geminiApiKey.trim();
-      final modelName = await _getModelName(cleanKey);
+      final candidateModels = await _getAvailableModels(cleanKey);
 
       final recentContext = _conversationHistory
           .take(4)
@@ -1714,97 +1757,140 @@ class _SignCameraScreenState extends State<SignCameraScreen> {
 
       final prompt = '''
 You are the real-time AI Sign Language & Medical Gesture Interpreter for DeafCare Connect.
-Analyze this live video frame of a person communicating using hand signs, facial expressions, or body gestures.
+Analyze this live camera frame of a person communicating using hand signs, facial expressions, or body gestures.
 Recent conversation context: "$recentContext"
 
-Respond ONLY with valid JSON (no markdown, no extra explanation):
+Return ONLY a JSON object with this exact structure:
 {
-  "has_sign": true or false,
-  "box": [ymin, xmin, ymax, xmax],
-  "english": "Natural complete sentence of what the person is signing",
-  "urdu": "Simple Roman Urdu translation so anyone can read it"
+  "has_sign": true,
+  "box": [0.15, 0.20, 0.85, 0.80],
+  "english": "Sentence describing what the person is signing",
+  "urdu": "Simple Roman Urdu translation"
 }
 
-Strict Rules:
-1. "box" coordinates must be decimals between 0.05 and 0.95 tightly tracking where the person's moving hand(s) and upper body currently are in the frame. Move the box dynamically as the person moves left, right, up, or down!
-2. Combine current hand signs with recent conversation context to form a full meaningful sentence (e.g. "I have headache and need medicine").
-3. If the person is just resting or not making a clear sign right now, set "has_sign": false, but still update "box" to follow the person's position.
+Rules:
+1. "box" must be [ymin, xmin, ymax, xmax] decimals between 0.05 and 0.95 tightly around the person's moving hand(s) and upper body so the box moves as they move left, right, up, or down.
+2. If the person is not making a clear sign yet, set "has_sign": false, but STILL update "box" coordinates around the person in the frame!
 ''';
 
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$cleanKey',
-      );
-
-      final response = await http.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'contents': [
-            {
-              'parts': [
-                {'text': prompt},
-                {
-                  'inline_data': {
-                    'mime_type': 'image/jpeg',
-                    'data': base64Image,
-                  }
+      final requestBody = jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+              {
+                'inline_data': {
+                  'mime_type': 'image/jpeg',
+                  'data': base64Image,
                 }
-              ]
-            }
-          ],
-          'generationConfig': {'temperature': 0.2},
-        }),
-      );
+              }
+            ]
+          }
+        ],
+        'generationConfig': {
+          'temperature': 0.2,
+          'responseMimeType': 'application/json',
+        },
+      });
 
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        String raw =
-            body['candidates'][0]['content']['parts'][0]['text'] ?? '';
-        raw = raw.replaceAll('```json', '').replaceAll('```', '').trim();
+      bool success = false;
+      String lastError = 'No available AI model responded';
 
-        final parsed = jsonDecode(raw);
-        final bool hasSign = parsed['has_sign'] == true;
-        final List<dynamic> box = parsed['box'] ?? [0.18, 0.18, 0.82, 0.82];
+      for (final modelName in candidateModels) {
+        if (!mounted || !_isConversationRunning) break;
+
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$cleanKey',
+        );
+
+        final response = await http.post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: requestBody,
+        );
 
         if (!mounted) return;
 
-        setState(() {
-          final double ymin = (box[0] as num).toDouble().clamp(0.05, 0.65);
-          final double xmin = (box[1] as num).toDouble().clamp(0.05, 0.65);
-          final double ymax =
-              (box[2] as num).toDouble().clamp(ymin + 0.22, 0.95);
-          final double xmax =
-              (box[3] as num).toDouble().clamp(xmin + 0.22, 0.95);
+        if (response.statusCode == 200) {
+          _workingModel = modelName;
+          final body = jsonDecode(response.body);
+          String raw =
+              body['candidates'][0]['content']['parts'][0]['text'] ?? '';
+          raw = raw.replaceAll('```json', '').replaceAll('```', '').trim();
 
-          _boxTop = ymin;
-          _boxLeft = xmin;
-          _boxHeight = ymax - ymin;
-          _boxWidth = xmax - xmin;
+          final parsed = jsonDecode(raw);
+          final bool hasSign = parsed['has_sign'] == true;
+          final List<dynamic> box = parsed['box'] ?? [0.18, 0.18, 0.82, 0.82];
 
-          if (hasSign) {
-            final String newEn = (parsed['english'] ?? '').toString().trim();
-            final String newUr = (parsed['urdu'] ?? '').toString().trim();
+          setState(() {
+            final double ymin = (box[0] as num).toDouble().clamp(0.05, 0.65);
+            final double xmin = (box[1] as num).toDouble().clamp(0.05, 0.65);
+            final double ymax =
+                (box[2] as num).toDouble().clamp(ymin + 0.22, 0.95);
+            final double xmax =
+                (box[3] as num).toDouble().clamp(xmin + 0.22, 0.95);
 
-            _status = 'Sign Detected • Live Tracking Active';
+            _boxTop = ymin;
+            _boxLeft = xmin;
+            _boxHeight = ymax - ymin;
+            _boxWidth = xmax - xmin;
 
-            if (newEn.isNotEmpty && newEn != _englishText) {
-              _englishText = newEn;
-              _urduText = newUr;
-              _conversationHistory.insert(0, {'en': newEn, 'ur': newUr});
-              _speakSentence(newEn);
+            if (hasSign) {
+              final String newEn = (parsed['english'] ?? '').toString().trim();
+              final String newUr = (parsed['urdu'] ?? '').toString().trim();
+
+              _status = 'Sign Detected ($modelName)';
+
+              if (newEn.isNotEmpty && newEn != _englishText) {
+                _englishText = newEn;
+                _urduText = newUr;
+                _conversationHistory.insert(0, {'en': newEn, 'ur': newUr});
+                _speakSentence(newEn);
+              }
+            } else {
+              _status = 'Tracking Active ($modelName)';
             }
-          } else {
-            _status = 'Tracking movement • Waiting for sign...';
+          });
+
+          success = true;
+          break;
+        } else {
+          try {
+            final errBody = jsonDecode(response.body);
+            lastError =
+                '[$modelName] ${errBody['error']?['message'] ?? 'HTTP ${response.statusCode}'}';
+          } catch (_) {
+            lastError = '[$modelName] HTTP ${response.statusCode}';
           }
+
+          if (response.statusCode == 429 ||
+              response.statusCode == 404 ||
+              response.statusCode == 503) {
+            continue;
+          } else {
+            break;
+          }
+        }
+      }
+
+      if (!success && mounted && _isConversationRunning) {
+        setState(() {
+          _status = 'All AI Versions Busy';
+          _englishText = lastError;
+          _urduText = 'Thori der baad dubara koshish karein';
         });
       }
     } catch (e) {
-      debugPrint('Live detection error: $e');
+      if (mounted) {
+        setState(() {
+          _status = 'Frame Error';
+          _englishText = e.toString();
+        });
+      }
     } finally {
       _isDetecting = false;
     }
   }
-
   @override
   void dispose() {
     _videoLoopTimer?.cancel();
@@ -2429,24 +2515,303 @@ class PatientMessagesScreen extends StatelessWidget {
     );
   }
 }
-
 // 20. PATIENT PROFILE SCREEN
-class PatientProfileScreen extends StatelessWidget {
+class PatientProfileScreen extends StatefulWidget {
   const PatientProfileScreen({super.key});
+
+  @override
+  State<PatientProfileScreen> createState() => _PatientProfileScreenState();
+}
+
+class _PatientProfileScreenState extends State<PatientProfileScreen> {
+  String _name = AppDataStore.currentPatientName;
+  String _phone = '+92 300 0000000';
+  String _city = 'Islamabad';
+  String _bloodGroup = 'O+';
+  String _allergies = 'None';
+  String _emergencyContact = '+92 300 1112233';
+  double _voiceSpeed = 0.5;
+  bool _visualAlerts = true;
+
+  void _showMsg(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void _openEditProfile() {
+    final nameCtrl = TextEditingController(text: _name);
+    final phoneCtrl = TextEditingController(text: _phone);
+    final cityCtrl = TextEditingController(text: _city);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Profile'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Full Name'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: phoneCtrl,
+                decoration: const InputDecoration(labelText: 'Phone Number'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: cityCtrl,
+                decoration: const InputDecoration(labelText: 'City'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final updatedName = nameCtrl.text.trim();
+              if (updatedName.isNotEmpty) {
+                setState(() {
+                  _name = updatedName;
+                  _phone = phoneCtrl.text.trim();
+                  _city = cityCtrl.text.trim();
+                });
+                await FirebaseAuth.instance.currentUser?.updateDisplayName(updatedName);
+              }
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              _showMsg('Profile updated successfully');
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openMedicalId() {
+    final bloodCtrl = TextEditingController(text: _bloodGroup);
+    final allergyCtrl = TextEditingController(text: _allergies);
+    final emergencyCtrl = TextEditingController(text: _emergencyContact);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Medical & Emergency ID'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEBEE),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'Blood Group: $_bloodGroup  |  Emergency: $_emergencyContact',
+                  style: const TextStyle(color: kEmergencyRed, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: bloodCtrl,
+                decoration: const InputDecoration(labelText: 'Blood Group (e.g. O+, A+)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: allergyCtrl,
+                decoration: const InputDecoration(labelText: 'Allergies / Medical Notes'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: emergencyCtrl,
+                decoration: const InputDecoration(labelText: 'Emergency Contact Number'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              setState(() {
+                _bloodGroup = bloodCtrl.text.trim().isEmpty ? 'O+' : bloodCtrl.text.trim();
+                _allergies = allergyCtrl.text.trim().isEmpty ? 'None' : allergyCtrl.text.trim();
+                _emergencyContact = emergencyCtrl.text.trim();
+              });
+              Navigator.pop(ctx);
+              _showMsg('Medical ID saved');
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openVisitHistory() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('My Visit Records & History'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.medical_services_outlined, color: kBrightBlue),
+              title: const Text('General Checkup • Dr. Ahmed'),
+              subtitle: Text('Patient: $_name'),
+            ),
+            const Divider(),
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.sign_language, color: Color(0xFF0D9488)),
+              title: Text('Live Sign Translation Session'),
+              subtitle: Text('Subtitles + Audio Active'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openAccessibilitySettings() {
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Voice & Accessibility Settings'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Speaker Speed: ${_voiceSpeed.toStringAsFixed(1)}x'),
+              Slider(
+                value: _voiceSpeed,
+                min: 0.2,
+                max: 1.0,
+                divisions: 8,
+                onChanged: (val) {
+                  setDialogState(() => _voiceSpeed = val);
+                  setState(() {});
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Visual Flash Alerts'),
+                value: _visualAlerts,
+                onChanged: (val) {
+                  setDialogState(() => _visualAlerts = val);
+                  setState(() {});
+                },
+              ),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _showMsg('Settings saved');
+              },
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendPasswordReset() async {
+    final email = AppDataStore.currentPatientEmail.trim();
+    if (email.isEmpty) {
+      _showMsg('No email found');
+      return;
+    }
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      _showMsg('Password reset link sent to $email');
+    } catch (e) {
+      _showMsg('Error: $e');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('My Profile')),
-      body: Padding(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
             const CircleAvatar(radius: 40, backgroundColor: kCardTint, child: Icon(Icons.person, size: 42, color: kBrightBlue)),
             const SizedBox(height: 12),
-            Text(AppDataStore.currentPatientName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            Text(_name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
             Text(AppDataStore.currentPatientEmail, style: const TextStyle(color: Color(0xFF627D98))),
-            const SizedBox(height: 24),
+            const SizedBox(height: 4),
+            Text('$_city  •  Blood: $_bloodGroup', style: const TextStyle(fontSize: 13, color: kBrightBlue, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 20),
+            Container(
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.person_outline, color: kBrightBlue),
+                    title: const Text('Edit Profile'),
+                    subtitle: Text('$_phone • $_city'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openEditProfile,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.medical_information_outlined, color: kEmergencyRed),
+                    title: const Text('Medical & Emergency ID'),
+                    subtitle: Text('Blood: $_bloodGroup • $_emergencyContact'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openMedicalId,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.history, color: Color(0xFF0D9488)),
+                    title: const Text('My Visit Records & History'),
+                    subtitle: const Text('Consultations & sign logs'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openVisitHistory,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.record_voice_over_outlined, color: Color(0xFF7C3AED)),
+                    title: const Text('Voice & Accessibility Settings'),
+                    subtitle: Text('Speed: ${_voiceSpeed.toStringAsFixed(1)}x'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _openAccessibilitySettings,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.lock_reset, color: Color(0xFFD97706)),
+                    title: const Text('Change Password'),
+                    subtitle: const Text('Send password reset email'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _sendPasswordReset,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
             Container(
               decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
               child: Column(
@@ -2462,17 +2827,18 @@ class PatientProfileScreen extends StatelessWidget {
                     leading: const Icon(Icons.logout, color: kEmergencyRed),
                     title: const Text('Logout'),
                     onTap: () async {
-                await FirebaseAuth.instance.signOut();
-                if (!context.mounted) return; Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const RoleSelectionScreen()), (r) => false);
+                      await FirebaseAuth.instance.signOut();
+                      if (!context.mounted) return;
+                      Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const RoleSelectionScreen()), (r) => false);
                     },
                   ),
                 ],
-   ), // Column
-            ), // Container
+              ),
+            ),
           ],
-        ), // Column
-      ), // Padding
-    ); // Scaffold
+        ),
+      ),
+    );
   }
 }
 
